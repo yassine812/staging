@@ -1424,14 +1424,10 @@
 
                     {% if group.can_add_indicator or user.is_superuser %}
                     <button type="button" class="btn btn-sm btn-outline-warning js-edit-indicator"
-                      data-indicator-id="{{ item.indicateur.pk }}" data-indicator-code="{{ item.indicateur.code }}"
-                      data-indicator-nom="{{ item.indicateur.nom }}"
-                      data-indicator-periodicite="{{ item.indicateur.periodicite }}"
-                      data-indicator-agregation="{{ item.indicateur.mode_agregation }}"
-                      data-indicator-sens="{{ item.indicateur.sens_objectif }}"
-                      data-indicator-mode-calcul="{{ item.indicateur.mode_calcul }}"
+                      data-indicator-id="{{ item.indicateur.pk }}"
+                      data-detail-url="{% url 'gestion_documentaire:tdb_indicateur_detail_json' item.indicateur.pk %}"
+                      data-update-url="{% url 'gestion_documentaire:tdb_indicateur_update' item.indicateur.pk %}"
                       data-indicator-objective="{{ item.objectif_valeur_raw }}"
-                      data-indicator-active="{{ item.indicateur.is_active|yesno:'true,false' }}"
                       data-process-code="{{ group.processus.code }}" data-process-name="{{ group.processus.nom }}"
                       title="Modifier la configuration de l'indicateur" aria-label="Modifier {{ item.indicateur.nom }}">
                       <i class="fas fa-cog"></i>
@@ -2888,7 +2884,11 @@
             {% csrf_token %}
             <input type="hidden" name="next" value="{{ request.get_full_path }}">
 
-            <div class="modal-body p-4 text-start">
+            <div id="editIndicatorLoadStatus" class="modal-body p-4" hidden>
+              <span id="editIndicatorLoadMessage" role="status"></span>
+              <button type="button" id="editIndicatorRetry" class="btn btn-outline-primary btn-sm ms-2" hidden>Réessayer</button>
+            </div>
+            <fieldset id="editIndicatorFields" class="modal-body p-4 text-start">
               <div id="editFormulaErrorAlert" class="alert alert-danger alert-dismissible fade show py-2 d-none"
                 style="font-size:0.85rem;">
                 <i class="fas fa-exclamation-triangle me-1"></i><span id="editFormulaErrorText"></span>
@@ -3045,7 +3045,7 @@
                   </div>
                 </div>
               </div>
-            </div>
+            </fieldset>
 
             <div class="modal-footer bg-light py-2">
               <button type="button" class="btn btn-secondary btn-sm px-3" data-bs-dismiss="modal"
@@ -4939,91 +4939,73 @@
       }
 
       // 3. Modifier un indicateur
+      let latestIndicatorEditRequest = 0;
+
+      function setIndicatorEditStatus(message, canRetry = false) {
+        const fields = document.getElementById("editIndicatorFields");
+        fields.disabled = Boolean(message);
+        fields.hidden = fields.disabled;
+        document.querySelector("#formIndicatorEdit button[type=submit]").disabled = fields.disabled;
+        document.getElementById("editIndicatorLoadMessage").textContent = message;
+        document.getElementById("editIndicatorLoadStatus").hidden = !message;
+        document.getElementById("editIndicatorRetry").hidden = !canRetry;
+      }
+
+      async function loadIndicatorForEdit(btn) {
+        const requestNumber = ++latestIndicatorEditRequest;
+        const form = document.getElementById("formIndicatorEdit");
+        setIndicatorEditStatus("Chargement de l’indicateur…");
+        try {
+          const response = await fetch(btn.dataset.detailUrl, {
+            headers: { "X-Requested-With": "XMLHttpRequest" },
+            cache: "no-store"
+          });
+          if (!response.ok) throw new Error("Chargement impossible");
+          const data = await response.json();
+          if (requestNumber !== latestIndicatorEditRequest) return;
+          if (String(data.id) !== btn.dataset.indicatorId || typeof data.formule !== "string" ||
+              !Array.isArray(data.composantes)) {
+            throw new Error("Données de l’indicateur incomplètes");
+          }
+
+          form.reset();
+          hideFormulaError("edit");
+          document.getElementById("editIndicatorCodeDisplay").textContent = data.code;
+          document.getElementById("editIndNom").value = data.nom;
+          document.getElementById("editIndPeriodicite").value = data.periodicite;
+          document.getElementById("editIndAgregation").value = data.mode_agregation;
+          document.getElementById("editIndSens").value = data.sens_objectif;
+          document.getElementById("editIndActive").checked = data.is_active;
+          document.getElementById("editObjectiveValue").value = btn.dataset.indicatorObjective;
+          const mode = document.getElementById("editIndModeCalcul");
+          mode.value = data.mode_calcul;
+          document.getElementById("editIndFormule").value = data.formule;
+          document.getElementById("editFormulaComponentsContainer").replaceChildren();
+          data.composantes.forEach(function (c) {
+            addFormulaComponentRow("edit", c.code, c.libelle);
+          });
+          detectFormulaBuilder("edit");
+          toggleFormulaSection(mode, "edit");
+          form.action = btn.dataset.updateUrl;
+          setIndicatorEditStatus("");
+        } catch (error) {
+          if (requestNumber === latestIndicatorEditRequest) {
+            setIndicatorEditStatus("Impossible de charger cet indicateur.", true);
+          }
+        }
+      }
+
       document.addEventListener("click", function (e) {
         const btn = e.target.closest(".js-edit-indicator");
         if (!btn) return;
         e.preventDefault();
         e.stopPropagation();
-
-        const indicatorId = btn.getAttribute("data-indicator-id");
-        const code = btn.getAttribute("data-indicator-code") || "";
-        const nom = btn.getAttribute("data-indicator-nom") || "";
-        const periodicite = btn.getAttribute("data-indicator-periodicite") || "mensuel";
-        const agregation = btn.getAttribute("data-indicator-agregation") || "somme";
-        const sens = btn.getAttribute("data-indicator-sens") || "atteindre";
-        const active = btn.getAttribute("data-indicator-active") === "true";
-        const objective = btn.getAttribute("data-indicator-objective") || "";
-        const processCode = btn.getAttribute("data-process-code") || "";
-        const processName = btn.getAttribute("data-process-name") || "";
-
-        const form = document.getElementById("formIndicatorEdit");
-        if (form && indicatorId) {
-          form.action = "/gestion-documentaire/tableau-de-bord/indicateur/" + indicatorId + "/modifier/";
-        }
-        const subtitle = document.getElementById("editIndicatorModalProcessName");
-        if (subtitle) subtitle.textContent = processCode + (processName ? " — " + processName : "");
-
-        const codeDisplay = document.getElementById("editIndicatorCodeDisplay");
-        if (codeDisplay) codeDisplay.textContent = code;
-
-        const inputNom = document.getElementById("editIndNom");
-        if (inputNom) inputNom.value = nom;
-
-        const selectPer = document.getElementById("editIndPeriodicite");
-        if (selectPer) selectPer.value = periodicite;
-
-        const selectAgre = document.getElementById("editIndAgregation");
-        if (selectAgre) selectAgre.value = agregation;
-
-        const selectSens = document.getElementById("editIndSens");
-        if (selectSens) selectSens.value = sens;
-
-        const modeCalcul = btn.getAttribute("data-indicator-mode-calcul") || "automatique";
-        const selectModeCalcul = document.getElementById("editIndModeCalcul");
-        if (selectModeCalcul) selectModeCalcul.value = modeCalcul;
-
-        // Réinitialiser la section Formule / Composantes
-        const editFormulaInput = document.getElementById("editIndFormule");
-        if (editFormulaInput) editFormulaInput.value = "";
-        const editCompContainer = document.getElementById("editFormulaComponentsContainer");
-        if (editCompContainer) editCompContainer.innerHTML = "";
-        if (selectModeCalcul) toggleFormulaSection(selectModeCalcul, "edit");
-        resetFormulaBuilder("edit");
-
-        const inputActive = document.getElementById("editIndActive");
-        if (inputActive) inputActive.checked = active;
-
-        const inputObjVal = document.getElementById("editObjectiveValue");
-        if (inputObjVal) inputObjVal.value = objective;
-
-        const inputObjYear = document.getElementById("editObjectiveYear");
-        if (inputObjYear) inputObjYear.value = "{{ annee }}";
-
+        const { processCode, processName } = btn.dataset;
+        document.getElementById("editIndicatorModalProcessName").textContent =
+          processCode + (processName ? " — " + processName : "");
+        document.getElementById("editIndicatorRetry").onclick = () => loadIndicatorForEdit(btn);
+        loadIndicatorForEdit(btn);
         openModalElem(document.getElementById("indicatorEditModal"));
-
-        // Préremplissage Formule / Composantes (mode formule) via le JSON de détail
-        if (indicatorId) {
-          fetch("/gestion-documentaire/tableau-de-bord/indicateur/" + indicatorId + "/json/", {
-            headers: { "X-Requested-With": "XMLHttpRequest" }
-          })
-            .then(function (res) { return res.ok ? res.json() : null; })
-            .then(function (data) {
-              if (!data) return;
-              if (selectModeCalcul && data.mode_calcul) selectModeCalcul.value = data.mode_calcul;
-              if (editFormulaInput && data.formule !== undefined) editFormulaInput.value = data.formule;
-              if (editCompContainer) {
-                editCompContainer.innerHTML = "";
-                (data.composantes || []).forEach(function (c) {
-                  addFormulaComponentRow("edit", c.code, c.libelle);
-                });
-              }
-              detectFormulaBuilder("edit");
-              toggleFormulaSection(selectModeCalcul, "edit");
-            })
-            .catch(function () {
-              toggleFormulaSection(selectModeCalcul, "edit");
-            });
-        }
       });
 
       // 4. Supprimer un indicateur
@@ -5477,6 +5459,10 @@
 
       function guardFormulaSubmission(form, ctx, modeSelectId) {
         form.addEventListener("submit", function (e) {
+          if (ctx === "edit" && document.getElementById("editIndicatorFields").disabled) {
+            e.preventDefault();
+            return;
+          }
           var modeSelect = document.getElementById(modeSelectId);
           if (!modeSelect) return;
           if (modeSelect.value !== "formule") {
