@@ -1723,14 +1723,27 @@ def obtenir_donnees_tableau_de_bord(user, request_params, kwargs_processus_id=No
 
     # 3. Année (chargée dynamiquement)
     current_year = timezone.now().year
-    annees_obj = list(ObjectifIndicateur.objects.values_list("annee", flat=True).distinct())
-    annees_mes = list(MesureIndicateur.objects.values_list("annee", flat=True).distinct())
-    annees_disponibles = sorted(list(set(annees_obj + annees_mes + [current_year])), reverse=True)
-
     try:
         annee = int(request_params.get("annee", current_year))
     except (ValueError, TypeError):
         annee = current_year
+    if not 1 <= annee <= 9999:
+        annee = current_year
+
+    perimetre = {"indicateur__processus_id__in": tous_processus_ids}
+    annees_objectifs = ObjectifIndicateur.objects.filter(**perimetre).order_by().values_list("annee", flat=True)
+    annees_mesures = MesureIndicateur.objects.filter(**perimetre).order_by().values_list("annee", flat=True)
+    annees_composantes = ValeurComposanteIndicateur.objects.filter(
+        composante__indicateur__processus_id__in=tous_processus_ids
+    ).order_by().values_list("annee", flat=True)
+    annees_realises = RealiseConsolideIndicateur.objects.filter(**perimetre).order_by().values_list(
+        "annee_reference", flat=True
+    )
+    annees_saisies = annees_objectifs.union(annees_mesures, annees_composantes, annees_realises)
+    # L'année précédente doit être accessible avant même sa première saisie.
+    annees_disponibles = sorted(
+        {current_year, current_year - 1, annee, max(1, annee - 1), *annees_saisies}, reverse=True
+    )
 
     # 4 & 5. Type de période et Période
     type_periode = request_params.get("type_periode", "annee_complete")
@@ -1937,7 +1950,9 @@ def obtenir_donnees_tableau_de_bord(user, request_params, kwargs_processus_id=No
                         val_m = val_m.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
                     serie_mensuelle_dec.append(val_m)
 
-                if mois_avec_donnees_annee:
+                if type_periode == "mois":
+                    aggregat_decimal = serie_mensuelle_dec[mois_filtrer[0] - 1]
+                elif mois_avec_donnees_annee:
                     dernier_mois = max(mois_avec_donnees_annee)
                     aggregat_decimal = serie_mensuelle_dec[dernier_mois - 1]
                 else:

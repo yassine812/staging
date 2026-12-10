@@ -1171,6 +1171,51 @@ class IndicateurFormuleTests(TestCase):
         })
         self.assertEqual(res, Decimal("15"))
 
+    def test_saisie_propose_annee_precedente_et_historique_des_composantes(self):
+        self.client.force_login(self.user)
+        url = reverse("gestion_documentaire:tdb_dashboard")
+        params = {"annee": 2026, "societe": self.societe.pk}
+        response = self.client.get(url, params)
+        self.assertIn(2025, response.context["annees_disponibles"])
+        self.assertContains(response, 'id="measureEntryYear"')
+
+        ValeurComposanteIndicateur.objects.create(
+            composante=self.comp_heures, annee=2023, mois=12, valeur=10000
+        )
+        self.assertIn(2023, self.client.get(url, params).context["annees_disponibles"])
+
+    def test_saisie_tf_avril_2025_a_mars_2026(self):
+        self.client.force_login(self.user)
+        saisie = "gestion_documentaire:tdb_saisie_mesures_indicateur"
+        accidents = {
+            (2025, 3): 50, (2025, 4): 1, (2025, 12): 1,
+            (2026, 3): 1, (2026, 4): 60,
+        }
+        for annee, mois_saisis in [(2025, range(3, 13)), (2026, range(1, 5))]:
+            valeurs = {}
+            for mois in mois_saisis:
+                valeurs[f"comp_accidents_mois_{mois}"] = accidents.get((annee, mois), 0)
+                valeurs[f"comp_heures_mois_{mois}"] = 10000
+            url = reverse(saisie, args=[self.ind_tf.pk, annee])
+            self.assertEqual(self.client.post(url, valeurs).status_code, 302)
+
+        url_2025 = reverse(saisie, args=[self.ind_tf.pk, 2025])
+        saisie_2025 = self.client.get(url_2025).json()["valeurs_composantes"]
+        self.assertEqual(saisie_2025["accidents"]["4"], "1")
+        self.assertEqual(saisie_2025["accidents"]["5"], "0")
+        self.assertEqual(saisie_2025["accidents"]["3"], "50")
+
+        donnees = obtenir_donnees_tableau_de_bord(
+            self.user, {"annee": 2026, "type_periode": "mois", "periode": 3}
+        )
+        item = next(
+            item for groupe in donnees["processus_groups"] for item in groupe["indicateurs_data"]
+            if item["indicateur"] == self.ind_tf
+        )
+        self.assertEqual(item["serie_mensuelle"][2], 25)
+        self.assertEqual(item["serie_mensuelle"][3], 516.6667)
+        self.assertEqual(item["cumul"], Decimal("25"))
+
     def test_formula_division_by_zero_returns_none(self):
         res = evaluer_formule_securisee("(accidents * 1000000) / heures", {
             "accidents": Decimal("3"),

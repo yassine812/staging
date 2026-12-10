@@ -1397,6 +1397,7 @@
                       data-indicator-id="{{ item.indicateur.pk }}" data-indicator-code="{{ item.indicateur.code }}"
                       data-indicator-name="{{ item.indicateur.nom }}" data-process-id="{{ group.processus.pk }}"
                       data-process-code="{{ group.processus.code }}" data-process-name="{{ group.processus.nom }}"
+                      data-entry-url="{% url 'gestion_documentaire:tdb_saisie_mesures_indicateur' item.indicateur.pk annee %}"
                       data-year="{{ annee }}" data-periodicite="{{ item.indicateur.periodicite }}"
                       data-mode-calcul="{{ item.indicateur.mode_calcul }}"
                       data-indicator-periodicite="{{ item.indicateur.periodicite }}"
@@ -2482,6 +2483,15 @@
             <input type="hidden" name="next" value="{{ request.get_full_path }}">
 
             <div class="modal-body p-4 text-start">
+              <div class="form-group mb-3">
+                <label for="measureEntryYear">Année de saisie</label>
+                <select id="measureEntryYear" class="form-control form-control-sm w-auto">
+                  {% for a in annees_disponibles %}
+                  <option value="{{ a }}" {% if a == annee %}selected{% endif %}>{{ a }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+              <div id="measureEntryStatus" class="small text-muted mb-2" role="status"></div>
               <!-- Navigation interne à 2 onglets -->
               <ul class="nav nav-tabs mb-3" id="indicatorEntryTabs" role="tablist">
                 <li class="nav-item" role="presentation">
@@ -2503,7 +2513,7 @@
                 </li>
               </ul>
 
-              <div class="tab-content" id="indicatorEntryTabsContent">
+              <fieldset class="tab-content d-none" id="indicatorEntryTabsContent" disabled>
                 <!-- Onglet 1 : Mesures -->
                 <div class="tab-pane fade show active" id="measurements-pane" role="tabpanel"
                   aria-labelledby="measurements-tab">
@@ -2742,13 +2752,13 @@
                     </div>
                   </div>
                 </div>
-              </div>
+              </fieldset>
             </div>
 
             <div class="modal-footer bg-light py-2">
               <button type="button" class="btn btn-secondary btn-sm px-3" data-bs-dismiss="modal"
                 data-dismiss="modal">Annuler</button>
-              <button type="submit" class="btn btn-primary btn-sm px-4 font-weight-bold">
+              <button type="submit" class="btn btn-primary btn-sm px-4 font-weight-bold" disabled>
                 <i class="fas fa-save me-1"></i>Enregistrer
               </button>
             </div>
@@ -4313,9 +4323,61 @@
       });
 
       // ── Ouverture de la modal de saisie de l'indicateur (mesures + objectif) ──
-      let measureLastModeCalcul = "automatique";
-      let measureLastPeriodicite = "mensuel";
-      let measureLastYear = "{{ annee }}";
+      const measureForm = document.getElementById("formMeasureEntryModal");
+      const measureYear = document.getElementById("measureEntryYear");
+      const measureFields = document.getElementById("indicatorEntryTabsContent");
+      const measureSave = measureForm.querySelector('[type="submit"]');
+      const measureStatus = document.getElementById("measureEntryStatus");
+      let measureEntryUrl;
+      let loadedMeasureYear;
+      let measureRequest = 0;
+      let measureChanged = false;
+
+      async function loadMeasureYear() {
+        const year = measureYear.value;
+        const url = measureEntryUrl.replace(/\d+\/$/, year + "/");
+        const request = ++measureRequest;
+        measureChanged = false;
+        measureSave.disabled = true;
+        measureFields.disabled = true;
+        measureFields.classList.add("d-none");
+        measureStatus.textContent = "Chargement des mesures de " + year + "…";
+
+        try {
+          const response = await fetch(url, { headers: { "X-Requested-With": "XMLHttpRequest" } });
+          if (!response.ok) throw new Error(response.statusText);
+          const data = await response.json();
+          if (request !== measureRequest) return;
+
+          for (let m = 1; m <= 12; m++) {
+            measureForm.elements["mois_" + m].value = data.mesures[m] ?? "";
+            measureForm.elements["realise_consolide_" + m].value = data.realises_consolides[m] ?? "";
+          }
+          document.getElementById("modalObjAnnee").value = year;
+          document.getElementById("modalValObj").value = data.objectif;
+          configureMeasureModalUI(data.mode_calcul, data.periodicite, year,
+            data.formule, data.composantes, data.valeurs_composantes);
+          measureForm.action = url;
+          loadedMeasureYear = year;
+          measureStatus.textContent = "";
+          measureFields.classList.remove("d-none");
+          measureFields.disabled = false;
+          measureSave.disabled = false;
+        } catch (err) {
+          if (request === measureRequest) {
+            measureStatus.textContent = "Impossible de charger les mesures de " + year + ". Rouvrez la saisie pour réessayer.";
+          }
+        }
+      }
+
+      measureFields.addEventListener("input", function () { measureChanged = true; });
+      measureYear.addEventListener("change", function () {
+        if (measureChanged && !window.confirm("Changer d’année et abandonner les modifications non enregistrées ?")) {
+          measureYear.value = loadedMeasureYear;
+          return;
+        }
+        loadMeasureYear();
+      });
 
       document.addEventListener("click", function (e) {
         const btn = e.target.closest(".js-open-measure-modal");
@@ -4323,124 +4385,16 @@
         e.preventDefault();
         e.stopPropagation();
 
-        const indicatorId = btn.getAttribute("data-indicator-id");
-        const indicatorCode = btn.getAttribute("data-indicator-code") || "";
-        const indicatorName = btn.getAttribute("data-indicator-name") || btn.getAttribute("data-indicator-nom") || "";
-        const processCode = btn.getAttribute("data-process-code") || "";
-        const processName = btn.getAttribute("data-process-name") || "";
-        const year = btn.getAttribute("data-year") || "{{ annee }}";
-        const objective = btn.getAttribute("data-objective") || "";
-
-        const codeSpan = document.getElementById("modalMeasureIndicatorCode");
-        const nameSpan = document.getElementById("modalMeasureIndicatorName");
-        const processSpan = document.getElementById("modalMeasureProcessName");
-        const objAnneeInput = document.getElementById("modalObjAnnee");
-
-        if (codeSpan) codeSpan.textContent = indicatorCode;
-        if (nameSpan) nameSpan.textContent = indicatorName;
-        if (processSpan) processSpan.textContent = (processCode ? processCode + " — " : "") + (processName || "");
-        if (objAnneeInput) objAnneeInput.value = year;
-
-        const valObjInput = document.getElementById("modalValObj");
-        if (valObjInput) {
-          valObjInput.value = (objective !== null && objective !== undefined && objective !== "—") ? objective : "";
-        }
-
-        function getAttr(elem, ...attrs) {
-          for (const a of attrs) {
-            const val = elem.getAttribute(a);
-            if (val !== null && val !== undefined && val !== "") return val;
-          }
-          return "";
-        }
-
-        const periodiciteSync = getAttr(btn, "data-periodicite", "data-indicator-periodicite") || "mensuel";
-        const modeCalculSync = getAttr(btn, "data-mode-calcul", "data-indicator-mode-calcul") || "automatique";
-
-        // Mémoriser le mode UI pour le ré-appliquer à chaque ouverture (shown.bs.modal)
-        measureLastModeCalcul = modeCalculSync;
-        measureLastPeriodicite = periodiciteSync;
-        measureLastYear = year;
-
-        // Configuration UI synchrone immédiate pendant le chargement
-        configureMeasureModalUI(modeCalculSync, periodiciteSync, year);
-
-        // Vider les champs
-        for (let m = 1; m <= 12; m++) {
-          const input = document.getElementById("mois_" + m);
-          if (input) input.value = "";
-          const rcInput = document.getElementById("realise_consolide_" + m);
-          if (rcInput) rcInput.value = "";
-        }
-
-        // Réinitialiser vers le premier onglet (Mesures mensuelles)
-        const firstTabBtn = document.getElementById("measurements-tab");
-        if (firstTabBtn) {
-          if (typeof $ !== "undefined" && $.fn && $.fn.tab) {
-            $(firstTabBtn).tab("show");
-          } else if (typeof bootstrap !== "undefined" && bootstrap.Tab) {
-            const bsTab = bootstrap.Tab.getOrCreateInstance
-              ? bootstrap.Tab.getOrCreateInstance(firstTabBtn)
-              : new bootstrap.Tab(firstTabBtn);
-            bsTab.show();
-          }
-        }
-
-        // Ouvrir la modal immédiatement
+        const info = btn.dataset;
+        document.getElementById("modalMeasureIndicatorCode").textContent = info.indicatorCode;
+        document.getElementById("modalMeasureIndicatorName").textContent = info.indicatorName;
+        document.getElementById("modalMeasureProcessName").textContent =
+          (info.processCode ? info.processCode + " — " : "") + info.processName;
+        measureEntryUrl = info.entryUrl;
+        measureYear.value = info.year;
+        activateBootstrapTab(document.getElementById("measurements-tab"));
+        loadMeasureYear();
         openModalElem(document.getElementById("measureEntryModal"));
-
-        // Charger les mesures exactes depuis le serveur via JSON (route GET)
-        const form = document.getElementById("formMeasureEntryModal");
-        if (form && indicatorId && year) {
-          const fetchUrl = "/gestion-documentaire/tableau-de-bord/indicateur/" + indicatorId + "/saisie/" + year + "/";
-          form.action = fetchUrl;
-
-          fetch(fetchUrl, {
-            headers: { "X-Requested-With": "XMLHttpRequest" }
-          })
-            .then(function (res) { return res.json(); })
-            .then(function (data) {
-              // ÉTAPE 1: Vider les champs
-              for (let m = 1; m <= 12; m++) {
-                const input = document.getElementById("mois_" + m);
-                if (input) input.value = "";
-                const rcInput = document.getElementById("realise_consolide_" + m);
-                if (rcInput) rcInput.value = "";
-              }
-
-              // ÉTAPE 2: Remplir les inputs (mesures et réalisés reçus)
-              if (data && data.mesures) {
-                Object.keys(data.mesures).forEach(function (m) {
-                  const input = document.getElementById("mois_" + m);
-                  if (input) input.value = data.mesures[m];
-                });
-              }
-              if (data && data.realises_consolides) {
-                Object.keys(data.realises_consolides).forEach(function (m) {
-                  const input = document.getElementById("realise_consolide_" + m);
-                  if (input) input.value = data.realises_consolides[m];
-                });
-              }
-              if (data && data.objectif !== undefined && valObjInput) {
-                valObjInput.value = data.objectif || "";
-              }
-
-              // ÉTAPE 3 (DERNIÈRE ÉTAPE): Appliquer l'état UI en DERNIER
-              const periodiciteFetch = (data && data.periodicite) ? data.periodicite : periodiciteSync;
-              const modeCalculFetch = (data && data.mode_calcul) ? data.mode_calcul : modeCalculSync;
-              configureMeasureModalUI(
-                modeCalculFetch,
-                periodiciteFetch,
-                year,
-                data ? data.formule : "",
-                data ? data.composantes : [],
-                data ? data.valeurs_composantes : {}
-              );
-            })
-            .catch(function (err) {
-              console.error("Erreur chargement mesures:", err);
-            });
-        }
       });
 
       function configureMeasureModalUI(modeCalcul, periodicite, year, formule, composantes, valeursComposantes) {
@@ -4548,14 +4502,6 @@
 
           block.appendChild(grid);
           container.appendChild(block);
-        });
-      }
-
-      // Garantir le mode UI (12 mois glissants manuel) à CHAQUE ouverture de la modal
-      const measureModalElem = document.getElementById("measureEntryModal");
-      if (measureModalElem) {
-        measureModalElem.addEventListener("shown.bs.modal", function () {
-          configureMeasureModalUI(measureLastModeCalcul, measureLastPeriodicite, measureLastYear);
         });
       }
 
